@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""puqu-watch — 保持与打印机的 USB 连接，设备掉线自动重连
+
+用法: puqu-watch [--device SERIAL]
+行为:
+  * 用内核 usblp 节点(/dev/usb/lpN) 读写, 不抢占接口 —— 反复 detach/claim
+    会让设备枚举失败并从总线消失, 这是之前"设备莫名丢失"的根因
+  * 设备出现即连接并保持; 掉线后自动重试
+  * Ctrl-C 退出
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+sys.path.insert(0, "/usr/local/lib/puqu")
+
+from puqu import PuquPrinter, discover, describe_state  # noqa: E402
+
+
+def main():
+    ident = None
+    if "--device" in sys.argv:
+        ident = sys.argv[sys.argv.index("--device") + 1]
+
+    print("puqu-watch: 等待打印机上总线…", flush=True)
+    printer = None
+    last = None
+    try:
+        while True:
+            if printer is None:
+                devs = discover()
+                if not devs:
+                    if last != "no-device":
+                        print("USB 总线上没有找到打印机 (VID 8888) —— "
+                              "请拔插一次 USB 线或给打印机断电重启", flush=True)
+                        last = "no-device"
+                    time.sleep(2)
+                    continue
+                try:
+                    printer = PuquPrinter(ident, read_status=True)
+                    print(f"已连接: {printer.desc.product or 'PUQU'} "
+                          f"serial={printer.desc.serial} "
+                          f"模式={printer._mode}", flush=True)
+                    last = None
+                except Exception as e:
+                    print(f"连接失败: {e}", flush=True)
+                    time.sleep(2)
+                    continue
+            st = printer.status.latest_state() if printer.status else None
+            info = describe_state(st)
+            if info.get("state_code") != last:
+                print(f"状态: {info.get('state')} ({info.get('state_code')})", flush=True)
+                last = info.get("state_code")
+            time.sleep(2)
+    except KeyboardInterrupt:
+        print("\n退出")
+    finally:
+        if printer:
+            printer.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,2 @@
+# 璞趣/固美盾 标签打印机 (GB20 等) - 允许普通用户访问
+SUBSYSTEM=="usb", ATTRS{idVendor}=="8888", MODE="0666", TAG+="uaccess"

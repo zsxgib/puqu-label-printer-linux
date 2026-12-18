@@ -1,0 +1,60 @@
+*PPD-Adobe: "4.3"
+*FormatVersion: "4.3"
+*LanguageVersion: English
+*LanguageEncoding: ISOLatin1
+*PCFileName: "PUQUGB20.PPD"
+*Manufacturer: "PUQU"
+*ModelName: "PUQU GB20 Label Printer"
+*Product: "(GB20)"
+*NickName: "PUQU GB20 Label Printer (203dpi, puqu)"
+*ShortNickName: "PUQU GB20"
+*cupsManualCopies: False
+*cupsModelNumber: 10
+*cupsFilter: "application/vnd.cups-pdf 0 rastertopuqu"
+*cupsSNMP: False
+
+*ModelName: "PUQU GB20 Label Printer"
+*OpenUI *PageSize: PickOne
+*DefaultPageSize: Label24x18
+*PageSize Label24x12/Label 24x12mm: "<</PageSize[68 34]>>setpagedevice"
+*PageSize Label24x18/Label 24x18mm: "<</PageSize[68 51]>>setpagedevice"
+*PageSize Label24x24/Label 24x24mm: "<</PageSize[68 68]>>setpagedevice"
+*PageSize Label24x30/Label 24x30mm: "<</PageSize[68 85]>>setpagedevice"
+*PageSize Label24x38/Label 24x38mm: "<</PageSize[68 107]>>setpagedevice"
+*PageSize Label24x40/Label 24x40mm: "<</PageSize[68 113]>>setpagedevice"
+*CloseUI: *PageSize
+
+*OpenUI *PageRegion: PickOne
+*DefaultPageRegion: Label24x18
+*PageRegion Label24x12/Label 24x12mm: "<</PageSize[68 34]>>setpagedevice"
+*PageRegion Label24x18/Label 24x18mm: "<</PageSize[68 51]>>setpagedevice"
+*PageRegion Label24x24/Label 24x24mm: "<</PageSize[68 68]>>setpagedevice"
+*PageRegion Label24x30/Label 24x30mm: "<</PageSize[68 85]>>setpagedevice"
+*PageRegion Label24x38/Label 24x38mm: "<</PageSize[68 107]>>setpagedevice"
+*PageRegion Label24x40/Label 24x40mm: "<</PageSize[68 113]>>setpagedevice"
+*CloseUI: *PageRegion
+
+*DefaultImageableArea: Label24x18
+*ImageableArea Label24x12/Label 24x12mm: "0 0 68 34"
+*ImageableArea Label24x18/Label 24x18mm: "0 0 68 51"
+*ImageableArea Label24x24/Label 24x24mm: "0 0 68 68"
+*ImageableArea Label24x30/Label 24x30mm: "0 0 68 85"
+*ImageableArea Label24x38/Label 24x38mm: "0 0 68 107"
+*ImageableArea Label24x40/Label 24x40mm: "0 0 68 113"
+
+*DefaultPaperDimension: Label24x18
+*PaperDimension Label24x12/Label 24x12mm: "68 34"
+*PaperDimension Label24x18/Label 24x18mm: "68 51"
+*PaperDimension Label24x24/Label 24x24mm: "68 68"
+*PaperDimension Label24x30/Label 24x30mm: "68 85"
+*PaperDimension Label24x38/Label 24x38mm: "68 107"
+*PaperDimension Label24x40/Label 24x40mm: "68 113"
+
+*OpenUI *Resolution: PickOne
+*DefaultResolution: 203dpi
+*Resolution 203dpi/203 dpi: "<</HWResolution[203 203]>>setpagedevice"
+*CloseUI: *Resolution
+
+*DefaultColorSpace: Gray
+*DefaultFont: Courier
+*Font Courier: Standard "(001.003R)" Standard ROM

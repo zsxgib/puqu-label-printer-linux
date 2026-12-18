@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""CUPS 过滤器: rastertopuqu — 把 PDF 渲染成 1bpp 并打包为璞趣 3A/5A 协议
+
+CUPS 链: application/vnd.cups-pdf → (本过滤器) → puqu 后端 → USB
+渲染: ghostscript -sDEVICE=pbmraw -r203 (200dpi ≈ 203dpi)
+输出: 打印帧头 + 1bpp 光栅(每行 CR 无关, 纯数据), stdout
+"""
+import os
+import subprocess
+import sys
+import time
+import tempfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "puqu-lib"))
+sys.path.insert(0, "/usr/local/lib/puqu")
+sys.path.insert(0, "/home/zsx/tmp/print/puqu")
+
+from puqu import PuquPrinter  # noqa: E402
+
+DPI = 203          # PPD 声明的分辨率
+PPM = 8            # 203dpi ≈ 8px/mm
+
+
+def read_pbm(path):
+    """解析 P4 (binary PBM)。返回 (width, height, packed_rows_without_padding)"""
+    with open(path, "rb") as f:
+        data = f.read()
+    # header: P4, 任意空白分隔的 w h, 单个空白, 之后是位数据
+    parts = data.split(b"\n", 3)
+    # 处理注释行
+    hdr = []
+    i = 0
+    while len(hdr) < 3 and i < len(parts):
+        line = parts[i].strip()
+        if line.startswith(b"#"):
+            i += 1
+            continue
+        hdr += line.split()
+        i += 1
+    if hdr[0] != b"P4":
+        raise ValueError(f"不是 PBM P4: {hdr[0]}")
+    w, h = int(hdr[1]), int(hdr[2])
+    # 找到 header 结束位置: 重建偏移
+    # 重新解析: 逐 token 找 w h 之后的位置
+    token_end = 0
+    need = 2
+    pos = 2  # 跳过 "P4"
+    got = []
+    while len(got) < need:
+        # 跳过空白/注释
+        while pos < len(data) and data[pos:pos+1].isspace():
+            pos += 1
+        if data[pos:pos+1] == b"#":
+            while pos < len(data) and data[pos:pos+1] not in b"\r\n":
+                pos += 1
+            continue
+        s = pos
+        while pos < len(data) and not data[pos:pos+1].isspace():
+            pos += 1
+        got.append(int(data[s:pos]))
+    pos += 1  # 单个空白
+    w, h = got
+    raster = data[pos:pos + (w // 8) * h]
+    if len(raster) < (w // 8) * h:
+        raster += b"\x00" * ((w // 8) * h - len(raster))
+    return w, h, raster
+
+
+def main():
+    # CUPS 过滤器参数: job-id user title copies options filename
+    filename = sys.argv[6] if len(sys.argv) >= 7 else "-"
+    pdf_bytes = (open(filename, "rb").read() if filename != "-"
+                 else sys.stdin.buffer.read())
+
+    with tempfile.TemporaryDirectory() as td:
+        pdf_in = os.path.join(td, "in.pdf")
+        pbm_out = os.path.join(td, "out-%03d")
+        with open(pdf_in, "wb") as f:
+            f.write(pdf_bytes)
+        # 只打第一页(标签机一次一张); 需要多张请 copies
+        cmd = ["gs", "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER",
+               f"-sDEVICE=pbmraw", f"-r{DPI}",
+               f"-sOutputFile={pbm_out}",
+               "-dFirstPage=1", "-dLastPage=1", pdf_in]
+        r = subprocess.run(cmd, capture_output=True)
+        if r.returncode != 0:
+            print("DEBUG: gs failed: " + r.stderr.decode(errors="replace"),
+                  file=sys.stderr)
+            return 1
+        pbm = pbm_out % 1 if "%03d" in pbm_out else pbm_out
+        w, h, raster = read_pbm(pbm)
+
+    rb = w // 8
+    rows = [raster[y*rb:(y+1)*rb] for y in range(h)]
+    # PBM: 1=黑, 与协议一致(MSB-first)
+    # 组协议流: 打印帧头 + 光栅, 交由后端写 USB
+    width_mm = max(1, w // PPM)
+    payload = b"".join(rows)
+    header = bytes([0x3A, width_mm & 0xFF,
+                    h & 0xFF, (h >> 8) & 0xFF,
+                    len(payload) & 0xFF, (len(payload) >> 8) & 0xFF,
+                    (len(payload) >> 16) & 0xFF, 0x15])
+    sys.stdout.buffer.write(header)
+    # 按协议节奏分块
+    CHUNK, SLEEP = 384, 0.008
+    off = 0
+    while off < len(payload):
+        sys.stdout.buffer.write(payload[off:off+CHUNK])
+        sys.stdout.buffer.flush()
+        off += CHUNK
+        time.sleep(SLEEP)
+    print(f"DEBUG: rastertopuqu: page {w}x{h} dots "
+          f"({w//PPM}x{h//PPM}mm), {len(payload)}B raster", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""puqud — 璞趣标签打印机守护进程（独占设备 + 本地套接字服务）
+
+为什么需要守护进程:
+  内核 usblp 节点 /dev/usb/lpN 是独占的, pyusb 的 usbfs 占用也是独占的;
+  而"多进程反复 detach/claim 内核驱动"会把设备搞到枚举失败并从总线消失。
+  所以: 设备只由本守护进程持有, 其他程序通过 Unix socket 发指令。
+
+套接字: /run/puqu.sock (不可用则 /tmp/puqu.sock)
+协议: 每行一个 JSON 请求, 响应为一行 JSON。
+
+  {"cmd":"status"}              → {"ok":1,"state":"就绪","state_code":"0x04","raw":"..."}
+  {"cmd":"discover"}            → {"ok":1,"devices":[{...}]}
+  {"cmd":"raw","data":"<b64>"}  → {"ok":1,"bytes":N}      # 写协议字节流
+  {"cmd":"quit"}                → {"ok":1}
+"""
+import base64
+import json
+import os
+import socket
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+sys.path.insert(0, "/usr/local/lib/puqu")
+
+from puqu import PuquPrinter, discover, describe_state, is_ready  # noqa: E402
+
+SOCK_PRIMARY = "/run/puqu.sock"
+SOCK_FALLBACK = "/tmp/puqu.sock"
+CHUNK = 384
+CHUNK_SLEEP = 0.008
+
+_lock = threading.Lock()
+_printer = None
+_ident = None
+
+
+def sock_path():
+    for p in (SOCK_PRIMARY, SOCK_FALLBACK):
+        if os.path.exists(p) or p == SOCK_PRIMARY:
+            d = os.path.dirname(p)
+            if os.access(d, os.W_OK):
+                return p
+    return SOCK_FALLBACK
+
+
+def get_printer():
+    global _printer
+    if _printer is not None:
+        return _printer
+    devs = discover()
+    if not devs:
+        return None
+    try:
+        _printer = PuquPrinter(_ident, read_status=True)
+        print(f"[puqud] 已连接打印机 {devs[0].serial} 传输={_printer._mode}", flush=True)
+        return _printer
+    except Exception as e:
+        print(f"[puqud] 连接失败: {e}", flush=True)
+        return None
+
+
+def drop_printer():
+    global _printer
+    if _printer is not None:
+        try:
+            _printer.close()
+        except Exception:
+            pass
+        _printer = None
+
+
+def handle(conn):
+    global _ident
+    with conn:
+        f = conn.makefile("rwb")
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line.decode("utf-8"))
+            except Exception as e:
+                f.write(json.dumps({"ok": 0, "error": f"bad json: {e}"}).encode() + b"\n")
+                f.flush()
+                continue
+            cmd = req.get("cmd")
+            resp = {"ok": 1}
+            # 设备可能换口/重插 → 先刷新句柄
+            if _printer is not None:
+                try:
+                    _printer.refresh()
+                except Exception:
+                    drop_printer()
+            try:
+                if cmd == "quit":
+                    resp = {"ok": 1, "bye": True}
+                elif cmd == "discover":
+                    devs = discover()
+                    resp["devices"] = [
+                        {"serial": d.serial, "product": d.product,
+                         "bus": d.bus, "address": d.address, "id": d.id}
+                        for d in devs]
+                elif cmd == "status":
+                    p = get_printer()
+                    if p is None:
+                        resp = {"ok": 0, "error": "打印机未连接"}
+                    else:
+                        st = p.status.latest_state() if p.status else None
+                        info = describe_state(st)
+                        resp.update({"state": info.get("state"),
+                                     "state_code": info.get("state_code"),
+                                     "raw": info.get("raw", "")})
+                elif cmd == "raw":
+                    p = get_printer()
+                    if p is None:
+                        resp = {"ok": 0, "error": "打印机未连接"}
+                    else:
+                        code = p.status.state_byte() if p.status else None
+                        if (not req.get("force")) and code is not None \
+                                and not is_ready("0x%02X" % code):
+                            resp = {"ok": 0,
+                                    "error": f"打印机未就绪(状态 0x{code:02X})，已拒发打印数据",
+                                    "state_code": f"0x{code:02X}"}
+                        else:
+                            data = base64.b64decode(req.get("data", ""))
+                            p.send_raw(data)
+                            resp["bytes"] = len(data)
+                elif cmd == "setdevice":
+                    ident = req.get("serial")
+                    if ident and ident != _ident:
+                        drop_printer()
+                        _ident = ident
+                    resp = {"ok": 1}
+                else:
+                    resp = {"ok": 0, "error": f"未知命令 {cmd}"}
+            except Exception as e:
+                resp = {"ok": 0, "error": str(e)}
+                # 写失败通常是设备掉了 → 释放, 下次请求重连
+                if cmd == "raw":
+                    drop_printer()
+            try:
+                f.write(json.dumps(resp, ensure_ascii=False).encode() + b"\n")
+                f.flush()
+            except Exception:
+                break
+            if resp.get("bye"):
+                os._exit(0)
+
+
+def main():
+    path = sock_path()
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    os.chmod(path, 0o666)
+    srv.listen(16)
+    print(f"[puqud] 监听 {path}", flush=True)
+    # 预连接
+    get_printer()
+    while True:
+        conn, _ = srv.accept()
+        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+
+
+if __name__ == "__main__":
+    main()

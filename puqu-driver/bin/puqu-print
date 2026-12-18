@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""puqu-print — 璞趣标签打印机命令行打印工具
+
+用法:
+  puqu-print image FILE.png [--width-mm 24] [--intensity N] [--dpi 200|300] [--compress]
+  puqu-print text  "要打印的文字" [--font-size 24] [--width-mm 24]
+  puqu-print qr    "二维码内容"   [--width-mm 24] [--scale 4]
+  puqu-print status
+选项: --device SERIAL   多台打印机时按序列号选择
+      --dpi 200|300     200(默认) 用 0x15, 300 用 0x16
+"""
+import argparse
+import glob
+import time
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, "/usr/local/lib/puqu")
+from puqu import PuquPrinter, PuquClient, discover, describe_state, is_ready  # noqa: E402
+
+
+def find_font(size):
+    candidates = []
+    for pat in ("/usr/share/fonts/**/DejaVuSans.ttf",
+                "/usr/share/fonts/**/NotoSansCJK*",
+                "/usr/share/fonts/**/wqy*",
+                "/usr/share/fonts/**/*.ttf",
+                "/usr/share/fonts/**/*.otf"):
+        candidates += glob.glob(pat, recursive=True)
+    if not candidates:
+        raise RuntimeError("系统未找到任何 TTF 字体")
+    # 优先中文字体
+    for c in candidates:
+        if any(k in c for k in ("CJK", "wqy", "Noto")):
+            return c, size
+    return candidates[0], size
+
+
+def render_text(text, width_mm, dpi, font_size):
+    from PIL import Image, ImageDraw, ImageFont
+    ppm = 12 if dpi == 300 else 8
+    W = width_mm * ppm
+    path, size = find_font(font_size)
+    font = ImageFont.truetype(path, size)
+    # 按宽度自动换行
+    tmp = Image.new("L", (W, 10))
+    d = ImageDraw.Draw(tmp)
+    lines, cur = [], ""
+    for ch in text:
+        if d.textlength(cur + ch, font=font) > W - 8:
+            lines.append(cur)
+            cur = ch
+        else:
+            cur += ch
+    lines.append(cur)
+    line_h = int(size * 1.4)
+    H = max(line_h * len(lines) + 8, 24)
+    img = Image.new("L", (W, H), 255)
+    d = ImageDraw.Draw(img)
+    y = 4
+    for ln in lines:
+        d.text((4, y), ln, font=font, fill=0)
+        y += line_h
+    return img
+
+
+def render_qr(payload, width_mm, dpi, scale):
+    import qrcode
+    from PIL import Image
+    ppm = 12 if dpi == 300 else 8
+    W = width_mm * ppm
+    qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M,
+                       box_size=1, border=2)
+    qr.add_data(payload)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="black", back_color="white").convert("L")
+    qw, qh = img.size
+    QW, QH = qw * scale, qh * scale
+    if QW > W - 8:
+        scale = max(1, (W - 8) // qw)
+        QW, QH = qw * scale, qh * scale
+    X0 = (W - QW) // 2
+    H = QH + 16
+    canvas = Image.new("L", (W, H), 255)
+    big = img.resize((QW, QH), Image.NEAREST)
+    canvas.paste(big, (X0, 8))
+    return canvas
+
+
+def _rows_from_img(img, invert=False):
+    g = img.convert("L")
+    if invert:
+        g = g.point(lambda v: 255 - v)
+    w, h = g.size
+    px = g.load()
+    rows = []
+    for y in range(h):
+        row = bytearray((w + 7) // 8)
+        for x in range(w):
+            if px[x, y] < 128:
+                row[x // 8] |= 0x80 >> (x % 8)
+        rows.append(bytes(row))
+    return rows, w
+
+
+def _print_img(img, args):
+    """打印: 优先经守护进程(设备独占), 否则直连。"""
+    rows, w = _rows_from_img(img, getattr(args, "invert", False))
+    h = len(rows)
+    if PuquClient.available():
+        cl = PuquClient()
+        cl.request({"cmd": "setdevice", "serial": args.device or ""})
+        r = cl.print_rows(rows, w, dpi=args.dpi, compress=args.compress)
+        if not r.get("ok"):
+            raise RuntimeError(r.get("error", "打印失败"))
+        print(f"已发送打印任务 ({r.get('bytes')}B)")
+        deadline = time.time() + min(h * 0.12 + 8, 45)
+        while time.time() < deadline:
+            j = cl.status()
+            if is_ready(j.get("state_code")):
+                break
+            time.sleep(0.5)
+        return
+    with PuquPrinter(args.device, intensity=args.intensity) as p:
+        if not p.wait_idle(timeout=args.settle if args.settle > 0 else 1):
+            time.sleep(args.settle)
+        p.print_raster(rows, w, dpi=args.dpi, compress=args.compress)
+        p.wait_idle(timeout=min(h * 0.12 + 8, 45))
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="puqu-print")
+    ap.add_argument("mode", choices=["image", "text", "qr", "ls", "status", "connect", "feed", "test"])
+    ap.add_argument("arg", nargs="?", help="文件路径 / 文本 / 二维码内容")
+    ap.add_argument("--device", default=None, help="打印机序列号或 bus-addr")
+    ap.add_argument("--width-mm", type=int, default=24)
+    ap.add_argument("--dpi", type=int, default=200, choices=[200, 300])
+    ap.add_argument("--intensity", type=int, default=None, help="浓度 0~15")
+    ap.add_argument("--compress", action="store_true", help="启用固件行压缩")
+    ap.add_argument("--font-size", type=int, default=24)
+    ap.add_argument("--scale", type=int, default=4, help="二维码每模块点数")
+    ap.add_argument("--invert", action="store_true")
+    ap.add_argument("--mm", type=float, default=10.0, help="feed 走纸长度(毫米)")
+    ap.add_argument("--settle", type=float, default=30.0,
+                    help="等机器空闲的最长秒数（状态驱动，非定时）")
+    args = ap.parse_args()
+
+    if args.mode == "status":
+        if PuquClient.available():
+            cl = PuquClient()
+            for d in cl.discover().get("devices", []):
+                print(f"设备: {d.get('product') or 'PUQU'}  序列号: {d.get('serial')}  "
+                      f"总线: {d.get('bus')}-{d.get('address')}")
+            j = cl.status()
+            print(f"机器状态: {j.get('state')}  (代码 {j.get('state_code')})")
+            print("持续观察状态变化: puqu-print connect")
+            return
+        for d in discover():
+            print(f"设备: {d.product or 'PUQU'}  序列号: {d.serial}  总线: {d.bus}-{d.address}")
+        with PuquPrinter(args.device) as p:
+            st = p.get_state()
+            info = describe_state(st)
+            print(f"机器状态: {info['state']}  (代码 {info['state_code']})")
+            print(f"状态帧头: {info['frame_head']}")
+        return
+
+    if args.mode == "ls":
+        if PuquClient.available():
+            devs = PuquClient().discover().get("devices", [])
+        else:
+            devs = [{"product": d.product, "serial": d.serial, "bus": d.bus,
+                     "address": d.address} for d in discover()]
+        if not devs:
+            print("未发现打印机")
+        for d in devs:
+            print(f"{d.get('product') or 'PUQU'}  序列号={d.get('serial')}  "
+                  f"总线={d.get('bus')}-{d.get('address')}")
+        return
+
+    if args.mode == "feed":
+        mm = max(1, int(args.mm))
+        rows_n = mm * 8          # 200dpi: 8行=1mm
+        blank = [bytes(192 // 8) for _ in range(rows_n)]
+        if PuquClient.available():
+            PuquClient().print_rows(blank, 192, dpi=200)
+        else:
+            with PuquPrinter(args.device) as p:
+                p.print_raster(blank, 192, dpi=200)
+        print(f"已走纸 {mm}mm（空白行走纸，不加热）")
+        return
+
+    if args.mode == "connect":
+        if PuquClient.available():
+            cl = PuquClient()
+            devs = cl.discover().get("devices", [])
+            if not devs:
+                print("未发现打印机（守护进程在等设备上总线）")
+            else:
+                d = devs[0]
+                print(f"已连接: {d.get('product') or 'PUQU'}  序列号={d.get('serial')}  "
+                      f"总线={d.get('bus')}-{d.get('address')}", flush=True)
+            print("实时状态监控中，Ctrl-C 退出...", flush=True)
+            last = None
+            try:
+                while True:
+                    j = cl.status()
+                    code = j.get("state_code")
+                    if code != last:
+                        print(f"[{time.strftime('%H:%M:%S')}] 状态: {j.get('state')}  (代码 {code})", flush=True)
+                        last = code
+                    time.sleep(0.3)
+            except KeyboardInterrupt:
+                print("\n断开连接")
+            return
+        with PuquPrinter(args.device) as p:
+            print("已连接。实时状态监控中，Ctrl-C 退出...")
+            last = None
+            try:
+                while True:
+                    cur = p.status.state_byte() if p.status else None
+                    if cur != last:
+                        info = describe_state(p.status.latest_state() if p.status else None)
+                        print(f"[{time.strftime('%H:%M:%S')}] 状态: {info['state']}  (代码 {info['state_code']})")
+                        last = cur
+                    time.sleep(0.3)
+            except KeyboardInterrupt:
+                print("\n断开连接")
+        return
+
+    if args.mode == "image":
+        from PIL import Image
+        if not args.arg:
+            ap.error("image 模式需要文件路径")
+        img = Image.open(args.arg)
+        _print_img(img, args)
+    if args.mode == "test":
+        import qrcode as _qr
+        from PIL import Image, ImageDraw
+        W, H = 192, 148
+        img = Image.new("L", (W, H), 255)
+        d = ImageDraw.Draw(img)
+        for x in range(W):
+            for y in (0, 1, H-2, H-1): d.point((x, y), fill=0)
+        for y in range(H):
+            for x in (0, 1, W-2, W-1): d.point((x, y), fill=0)
+        d.text((6, 6), "PUQU TEST", fill=0)
+        d.text((6, 24), time.strftime("%Y-%m-%d %H:%M"), fill=0)
+        qr = _qr.QRCode(error_correction=_qr.constants.ERROR_CORRECT_M, box_size=1, border=1)
+        qr.add_data("PUQU GB20 selftest"); qr.make(fit=True)
+        qi = qr.make_image(fill_color="black", back_color="white").convert("L")
+        img.paste(qi.resize((72, 72), Image.NEAREST), (114, 40))
+        d.text((6, 116), "203dpi / 24mm", fill=0)
+        _print_img(img, args)
+    elif args.mode == "text":
+        if not args.arg:
+            ap.error("text 模式需要文本")
+        img = render_text(args.arg, args.width_mm, args.dpi, args.font_size)
+        _print_img(img, args)
+    elif args.mode == "qr":
+        if not args.arg:
+            ap.error("qr 模式需要二维码内容")
+        img = render_qr(args.arg, args.width_mm, args.dpi, args.scale)
+        _print_img(img, args)
+    print("已发送打印任务")
+
+
+if __name__ == "__main__":
+    main()

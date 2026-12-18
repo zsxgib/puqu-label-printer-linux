@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>PUQU 标签工作台</title>
+<style>
+  body { font-family:"Noto Sans CJK SC",sans-serif; background:#f2f3f5; margin:0;
+         display:flex; height:100vh; font-size:14px; }
+  #left { width:44%; padding:16px 18px; overflow-y:auto; background:#fff; }
+  #right { flex:1; display:flex; flex-direction:column; align-items:center;
+           justify-content:flex-start; background:#e8eaed; padding:16px; overflow-y:auto; }
+  h1 { font-size:19px; margin:0 0 10px; }
+  h2 { font-size:14px; margin:16px 0 6px; color:#555; }
+  .el { border:1px solid #d0d3d8; border-radius:6px; padding:8px; margin:7px 0;
+        background:#fafbfc; }
+  .el.dragging { opacity:.4; }
+  .el input[type=text] { width:93%; padding:4px; }
+  .el select, .el input[type=number] { padding:3px; margin-right:5px; }
+  .btn { padding:5px 12px; border:none; border-radius:5px; cursor:pointer; margin:3px 2px; }
+  .btn.primary { background:#1a73e8; color:#fff; font-size:15px; padding:9px 24px; }
+  .btn.del { background:#eee; color:#c00; }
+  .btn.small { padding:2px 8px; font-size:12px; }
+  .handle { cursor:grab; color:#888; font-size:12px; }
+  #status { padding:8px 12px; border-radius:6px; margin-bottom:10px; font-size:13px; }
+  #preview { image-rendering:pixelated; border:1px solid #bbb; background:#fff; }
+  #msg { color:#c00; min-height:20px; }
+  .warn { color:#d93025; font-size:13px; }
+  label { color:#555; font-size:13px; }
+  .row { margin:6px 0; }
+  .cards { display:flex; flex-wrap:wrap; gap:6px; }
+  .card { border:1px solid #d0d3d8; border-radius:6px; padding:5px 9px; cursor:pointer;
+          background:#fff; font-size:13px; }
+  .card.on { border-color:#1a73e8; background:#e8f0fe; }
+  textarea { width:95%; height:80px; padding:5px; font-family:monospace; }
+</style>
+</head>
+<body>
+<div id="left">
+  <h1>PUQU 标签工作台</h1>
+  <div id="status">读取中...</div>
+
+  <h2>纸型</h2>
+  <div class="cards" id="papers"></div>
+
+  <div id="sym_opts" style="display:none">
+    <h2>对称双带参数</h2>
+    <div class="row">
+      <label>每条带宽(mm)</label>
+      <input type="number" id="band_width_mm" step="0.5" min="4" max="12" value="10"
+             style="width:60px" onchange="paper.band_width_mm=+this.value; update()">
+      <label style="margin-left:10px">带间模切间隙(mm)</label>
+      <input type="number" id="band_gap_mm" step="0.5" min="0" max="6" value="2"
+             style="width:60px" onchange="paper.band_gap_mm=+this.value; update()">
+      <label style="margin-left:10px">条数</label>
+      <input type="number" id="band_count" min="1" max="3" value="2"
+             style="width:50px" onchange="paper.band_count=+this.value; update()">
+      <label style="margin-left:10px" title="仅当两条带面对面粘合时才需要镜像">第2条镜像</label>
+      <input type="checkbox" id="mirror_band2"
+             onchange="paper.mirror_band2=this.checked; update()">
+    </div>
+    <div style="font-size:12px;color:#666">
+      一条料带上并排 <b>N</b> 条窄带，带间部分被模切掉。<br>
+      每条带的内容<b>正常印</b>（左右两半粘合成一张后每半张都是正的）。
+      只有"两条带面对面粘合"的用法才需要勾选镜像。
+    </div>
+  </div>
+
+  <div id="diecut_opts" style="display:none">
+    <h2>刀型尾签参数</h2>
+    <div class="row">
+      <label>线缆直径(mm)</label>
+      <input type="number" id="cable_d" step="0.1" min="0.5" max="12" value="2"
+             style="width:70px" onchange="cableChanged()">
+      <span id="tail_hint" style="margin-left:8px;color:#666"></span>
+    </div>
+    <div class="row">
+      <label>尾巴宽度(mm，=缠绕线缆的粗细)</label>
+      <input type="number" id="tail_w_mm" step="0.1" min="2" max="25" value="6.3"
+             style="width:70px" onchange="paper.tail_w_mm=+this.value; update()">
+      <label style="margin-left:10px">肩高(mm)</label>
+      <input type="number" id="shoulder_mm" step="0.5" min="0" max="8" value="2"
+             style="width:60px" onchange="paper.shoulder_mm=+this.value; update()">
+      <label style="margin-left:10px">尾巴长度(mm)</label>
+      <input type="number" id="tail_mm" step="1" min="0" max="80" value="40"
+             style="width:60px" onchange="paper.tail_mm=+this.value; update()">
+      <label style="margin-left:10px">偏置(mm, 0=居中对称)</label>
+      <input type="number" id="tail_offset_mm" step="0.5" min="-12" max="12" value="0"
+             style="width:60px" onchange="paper.tail_offset_mm=+this.value; update()">
+    </div>
+    <div style="font-size:12px;color:#666">
+      尾巴是窄条带：绕过线缆后自身首尾相粘（左右对称，正反方向都能贴），标签体(25×38)露出线缆外，是唯一打印区。
+      <br>偏置=0 表示尾巴居中（对称）；若实物尾巴偏在一侧，把偏置改成对应毫米数。
+    </div>
+  </div>
+
+  <h2>元素（拖动排序）</h2>
+  <div id="elements"></div>
+  <button class="btn" onclick="addText()">+ 文字</button>
+  <button class="btn" onclick="addQR()">+ 二维码</button>
+  <button class="btn" onclick="addBarcode()">+ 条形码</button>
+
+  <h2>批量打印（每行一个值，文字里用 {V} 占位）</h2>
+  <textarea id="values" placeholder="A-01&#10;A-02&#10;A-03"></textarea>
+  <label><input type="checkbox" id="batch_on"> 启用批量（关闭则只打一张，内容里的 {V} 为空）</label>
+
+  <div class="row" style="margin-top:12px">
+    <button class="btn primary" onclick="doPrint()">打 印</button>
+    <span id="msg"></span>
+  </div>
+  <div class="warn" id="overflow"></div>
+</div>
+<div id="right">
+  <img id="preview">
+  <div style="font-size:12px;color:#666;margin-top:6px">
+    <label><input type="checkbox" id="grid_on" onchange="update()"> 显示 1mm 参考网格（仅预览，不会打印）</label>
+  </div>
+</div>
+
+<script>
+let PAPERS = [];
+let paper = null;
+let els = [
+  {type:"text", text:"线缆标签 {V}", pt:16, bold:true, align:"center"},
+  {type:"text", text:"机房 A 区 · {DATE}", pt:10, align:"center"},
+];
+let dragIdx = null;
+
+function loadPapers() {
+  fetch("/api/papers").then(r=>r.json()).then(p=>{
+    PAPERS = p;
+    const c = document.getElementById("papers"); c.innerHTML = "";
+    p.forEach((pp, i) => {
+      const d = document.createElement("div");
+      d.className = "card";
+      d.textContent = pp.name;
+      d.onclick = () => {
+        paper = JSON.parse(JSON.stringify(pp));
+        renderPapers(); showDiecut(); showSym(); update();
+      };
+      d.dataset.id = pp.id;
+      c.appendChild(d);
+    });
+    paper = JSON.parse(JSON.stringify(p[0]));
+    renderPapers(); showDiecut(); showSym(); update();
+  });
+}
+function cableChanged() {
+  // 对称粘贴的几何条件: 尾巴宽 = 线缆周长 = π·D
+  const d = +document.getElementById("cable_d").value || 0;
+  const need = Math.round(Math.PI * d * 10) / 10;
+  const cur = paper.tail_w_mm || 0;
+  const hint = document.getElementById("tail_hint");
+  hint.textContent = `π×${d} = ${need}mm` + (Math.abs(cur - need) > 0.6 ? " (当前尾巴宽度不符)" : " ✓");
+  document.getElementById("tail_w_mm").value = cur;
+}
+function showSym() {
+  const box = document.getElementById("sym_opts");
+  if (!paper || paper.kind !== "sym") { box.style.display = "none"; return; }
+  box.style.display = "block";
+  document.getElementById("band_width_mm").value = paper.band_width_mm || 10;
+  document.getElementById("band_gap_mm").value = paper.band_gap_mm || 2;
+  document.getElementById("band_count").value = paper.band_count || 2;
+  document.getElementById("mirror_band2").checked = paper.mirror_band2 === true;
+}
+function showDiecut() {
+  const box = document.getElementById("diecut_opts");
+  if (!paper) { box.style.display = "none"; return; }
+  const isDie = paper.kind === "diecut" && (paper.tail_mm > 0);
+  box.style.display = isDie ? "block" : "none";
+  if (isDie) {
+    document.getElementById("tail_w_mm").value = paper.tail_w_mm || 6.3;
+    document.getElementById("shoulder_mm").value = paper.shoulder_mm || 2;
+    document.getElementById("tail_mm").value = paper.tail_mm || 40;
+    document.getElementById("tail_offset_mm").value = paper.tail_offset_mm || 0;
+    document.getElementById("cable_d").value = paper.cable_d || 2;
+    cableChanged();
+  }
+}
+function renderPapers() {
+  document.querySelectorAll(".card").forEach(c =>
+    c.classList.toggle("on", c.dataset.id === (paper||{}).id));
+}
+
+function render() {
+  const c = document.getElementById("elements"); c.innerHTML = "";
+  els.forEach((e, i) => {
+    const div = document.createElement("div");
+    div.className = "el"; div.draggable = true;
+    div.ondragstart = () => { dragIdx = i; div.classList.add("dragging"); };
+    div.ondragend = () => { div.classList.remove("dragging"); };
+    div.ondragover = ev => ev.preventDefault();
+    div.ondrop = ev => {
+      ev.preventDefault();
+      if (dragIdx === null || dragIdx === i) return;
+      const moved = els.splice(dragIdx, 1)[0];
+      els.splice(i, 0, moved);
+      dragIdx = null; render(); update();
+    };
+    let body = "";
+    if (e.type === "text") {
+      body = `<b>文字</b> <span class="handle">⠿ 拖动排序</span>
+        <button class="btn small del" onclick="del(${i})">删</button><br>
+        <input type="text" value="${esc(e.text)}"
+               oninput="els[${i}].text=this.value; update()"><br>
+        <label>字号pt</label> <input type="number" value="${e.pt}" min="6" max="48"
+               style="width:48px" onchange="els[${i}].pt=+this.value; update()">
+        <label>粗</label><input type="checkbox" ${e.bold?"checked":""}
+               onchange="els[${i}].bold=this.checked; update()">
+        ${alignSel(i, e.align)}`;
+    } else if (e.type === "qr") {
+      body = `<b>二维码</b> <span class="handle">⠿ 拖动排序</span>
+        <button class="btn small del" onclick="del(${i})">删</button><br>
+        <input type="text" value="${esc(e.data)}"
+               oninput="els[${i}].data=this.value; update()"><br>
+        <label>边长mm</label> <input type="number" value="${e.size_mm}" min="8" max="23"
+               style="width:48px" onchange="els[${i}].size_mm=+this.value; update()">
+        <select onchange="els[${i}].align=this.value; update()">
+          <option value="center" ${e.align!="left"?"selected":""}>居中</option>
+          <option value="left" ${e.align=="left"?"selected":""}>左</option>
+        </select>`;
+    } else {
+      body = `<b>条形码</b> <span class="handle">⠿ 拖动排序</span>
+        <button class="btn small del" onclick="del(${i})">删</button><br>
+        <input type="text" value="${esc(e.data)}"
+               oninput="els[${i}].data=this.value; update()"><br>
+        <label>宽mm</label> <input type="number" value="${e.size_mm}" min="6" max="23"
+               style="width:48px" onchange="els[${i}].size_mm=+this.value; update()">
+        <select onchange="els[${i}].align=this.value; update()">
+          <option value="center" ${e.align!="left"?"selected":""}>居中</option>
+          <option value="left" ${e.align=="left"?"selected":""}>左</option>
+        </select>`;
+    }
+    div.innerHTML = body;
+    c.appendChild(div);
+  });
+}
+function alignSel(i, v) {
+  return `<select onchange="els[${i}].align=this.value; update()">
+    <option value="left" ${v!=="center"&&v!=="right"?"selected":""}>左</option>
+    <option value="center" ${v==="center"?"selected":""}>中</option>
+    <option value="right" ${v==="right"?"selected":""}>右</option></select>`;
+}
+function esc(s){ return String(s).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;"); }
+function addText(){ els.push({type:"text", text:"新文字", pt:14, align:"left"}); render(); update(); }
+function addQR(){ els.push({type:"qr", data:"", size_mm:14, align:"center"}); render(); update(); }
+function addBarcode(){ els.push({type:"barcode", data:"", size_mm:14, align:"center"}); render(); update(); }
+function del(i){ els.splice(i,1); render(); update(); }
+
+function spec() {
+  const p = paper ? JSON.parse(JSON.stringify(paper)) : {kind:"continuous", width_mm:24, length_mm:0};
+  return { paper: p, elements: els };
+}
+function batchValues() {
+  if (!document.getElementById("batch_on").checked) return [""];
+  const raw = document.getElementById("values").value;
+  return raw.split("\n").map(s=>s.trim()).filter(s=>s.length);
+}
+function update() {
+  const img = document.getElementById("preview");
+  const g = document.getElementById("grid_on").checked ? 1 : 0;
+  img.src = "/api/preview?grid=" + g + "&spec=" + encodeURIComponent(JSON.stringify(spec()));
+}
+function refreshStatus() {
+  fetch("/api/status").then(r=>r.json()).then(j=>{
+    const s = document.getElementById("status");
+    if (j.online) { s.textContent = "打印机 已连接 · 状态: " + j.state;
+      s.style.background = "#e6f4ea"; }
+    else { s.textContent = "打印机 未连接 (" + (j.error||"") + ")"; s.style.background="#fce8e6"; }
+  });
+}
+function doPrint() {
+  const m = document.getElementById("msg");
+  m.textContent = "发送中...";
+  fetch("/api/print", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({spec: spec(), values: batchValues()})})
+    .then(r=>r.json()).then(j=>{
+      m.textContent = j.ok ? `已打印 ${j.count} 张 (${j.size})` : "失败: " + j.error;
+      m.style.color = j.ok ? "#188038" : "#c00";
+    });
+}
+loadPapers(); render(); update(); refreshStatus();
+setInterval(refreshStatus, 4000);
+</script>
+</body>
+</html>
